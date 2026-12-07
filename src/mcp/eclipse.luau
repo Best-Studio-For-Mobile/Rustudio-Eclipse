@@ -8,8 +8,29 @@ local KeyframeSequenceProvider = game:GetService("KeyframeSequenceProvider")
 local Eclipse = {}
 local handlers = {}
 
+-- Keep in step with MAX_PREVIEW_SECONDS in eclipse.rs (the remote relay's HTTP limit).
+local MAX_PREVIEW_SECONDS = 30
+
+-- Allowed values for the enum-backed arguments.
+local PRIORITIES = { "Core", "Idle", "Movement", "Action", "Action2", "Action3", "Action4" }
+local EASING_STYLES = { "Linear", "Constant", "Elastic", "Cubic", "Bounce", "CubicV2" }
+local EASING_DIRECTIONS = { "In", "Out", "InOut" }
+
 local function round(n)
 	return math.round(n * 1e4) / 1e4
+end
+
+-- Looks `value` (or `default` when nil) up in `enum`, with a clean error listing the allowed values.
+local function enumItem(enum, value, default, label, allowed)
+	local key = value
+	if key == nil then
+		key = default
+	end
+	assert(
+		type(key) == "string" and table.find(allowed, key) ~= nil,
+		label .. ": " .. tostring(key) .. " is not valid. Use one of: " .. table.concat(allowed, ", ")
+	)
+	return enum[key]
 end
 
 -- ---------------------------------------------------------------- rigs
@@ -159,7 +180,7 @@ local function buildSequence(rig, name, loop, priority, frames)
 	local seq = Instance.new("KeyframeSequence")
 	seq.Name = name
 	seq.Loop = loop == true
-	seq.Priority = Enum.AnimationPriority[priority or "Action"]
+	seq.Priority = enumItem(Enum.AnimationPriority, priority, "Action", "priority", PRIORITIES)
 	for _, frame in frames do
 		local kf = Instance.new("Keyframe")
 		kf.Time = frame.time
@@ -190,8 +211,8 @@ local function buildSequence(rig, name, loop, priority, frames)
 			local pose = poseFor(part)
 			pose.Weight = p.weight or 1
 			pose.CFrame = p.cf
-			pose.EasingStyle = Enum.PoseEasingStyle[p.easing or "Linear"]
-			pose.EasingDirection = Enum.PoseEasingDirection[p.direction or "In"]
+			pose.EasingStyle = enumItem(Enum.PoseEasingStyle, p.easing, "Linear", "easing (part " .. part .. ")", EASING_STYLES)
+			pose.EasingDirection = enumItem(Enum.PoseEasingDirection, p.direction, "In", "direction (part " .. part .. ")", EASING_DIRECTIONS)
 		end
 		kf.Parent = seq
 	end
@@ -461,7 +482,7 @@ end
 function handlers.preview_animation(args)
 	local rig = findRig(args.rig)
 	local seq = getSequence(rig, args.name)
-	local seconds = math.clamp(args.seconds or 6, 1, 60)
+	local seconds = math.clamp(args.seconds or 6, 1, MAX_PREVIEW_SECONDS)
 	local controller = rig:FindFirstChildWhichIsA("Humanoid") or rig:FindFirstChildWhichIsA("AnimationController")
 	local animator = controller:FindFirstChildWhichIsA("Animator")
 	local temporary = false
