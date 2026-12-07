@@ -13,6 +13,10 @@ use super::tools::ToolDef;
 /// The handlers, as one Luau chunk that leaves `Eclipse` in scope.
 const LUAU: &str = include_str!("eclipse.luau");
 
+/// Longest preview, in seconds. Plus the 20s slack in `luau_args` this stays
+/// at or under 50s, below the ~55-60s HTTP ceiling of the remote relay.
+const MAX_PREVIEW_SECONDS: f64 = 30.0;
+
 pub static TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "eclipse_list_rigs",
@@ -62,10 +66,10 @@ pub static TOOLS: &[ToolDef] = &[
         name: "eclipse_preview_animation",
         group: Group::Edit,
         write: true,
-        doc_write: false,
-        description: "Eclipse Animator: plays a saved clip on the rig in the viewport for `seconds` (or holds the pose at `at`), then restores the rig's pose. The call returns when the preview ends. Look at the rustudio viewport (or take a screenshot) meanwhile.",
+        doc_write: true,
+        description: "Eclipse Animator: plays a saved clip on the rig in the viewport for `seconds` (or holds the pose at `at`), then restores the rig's pose. The call returns when the preview ends. Look at the rustudio viewport (or take a screenshot) meanwhile. Previews are capped at 30 seconds so the call stays under the remote relay's HTTP time limit.",
         props: r#"{"rig": {"type": "string", "description": "Rig full name from eclipse_list_rigs, e.g. \"Workspace.Rig\" (a short name works when unique)"}, "name": {"type": "string"},
-            "seconds": {"type": "number", "minimum": 1, "maximum": 60, "description": "Seconds to play or hold (default 6)"},
+            "seconds": {"type": "number", "minimum": 1, "maximum": 30, "description": "Seconds to play or hold (default 6, max 30)"},
             "at": {"type": "number", "minimum": 0, "description": "Hold the pose at this time in seconds"}}"#,
         required: &["rig", "name"],
     },
@@ -74,7 +78,7 @@ pub static TOOLS: &[ToolDef] = &[
         group: Group::Edit,
         write: true,
         doc_write: true,
-        description: "Eclipse Animator: copies a Roblox animation pack (bundle ID) or a single animation (asset ID) onto the rig, saving each clip into AnimSaves. Only packs made for the rig's own body type: an R15 pack on an R6 rig is reported as failed (retargeting isn't included).",
+        description: "Eclipse Animator: copies a Roblox animation pack (bundle ID) or a single animation (asset ID) onto the rig, saving each clip into AnimSaves. Only packs made for the rig's own body type: an R15 pack on an R6 rig is reported as failed (retargeting isn't included). Large packs can take a while: over a remote relay with a ~60s HTTP limit, import big packs in smaller chunks (single animation asset IDs) so the call returns in time.",
         props: r#"{"rig": {"type": "string", "description": "Rig full name from eclipse_list_rigs, e.g. \"Workspace.Rig\" (a short name works when unique)"}, "id": {"type": "integer", "description": "Bundle ID (the number in roblox.com/bundles/<id>) or animation asset ID"}, "overwrite": {"type": "boolean"}}"#,
         required: &["rig", "id"],
     },
@@ -94,7 +98,7 @@ pub fn luau_args(tool: &str, a: &J) -> Result<J, String> {
     );
     // Previews play for their length; the rest are quick (imports download assets).
     let timeout = match handler {
-        "preview_animation" => a.get("seconds").and_then(|s| s.as_f64()).unwrap_or(6.0).clamp(1.0, 60.0) + 20.0,
+        "preview_animation" => a.get("seconds").and_then(|s| s.as_f64()).unwrap_or(6.0).clamp(1.0, MAX_PREVIEW_SECONDS) + 20.0,
         "import_pack" => 300.0,
         _ => 60.0,
     };
@@ -122,5 +126,17 @@ mod tests {
     fn preview_waits_for_its_length() {
         let args = luau_args("eclipse_preview_animation", &json!({ "rig": "r", "name": "n", "seconds": 10 })).unwrap();
         assert_eq!(args["timeout"], 30.0);
+    }
+
+    #[test]
+    fn preview_length_is_capped_for_the_relay() {
+        let args = luau_args("eclipse_preview_animation", &json!({ "rig": "r", "name": "n", "seconds": 60 })).unwrap();
+        assert_eq!(args["timeout"], 50.0);
+    }
+
+    #[test]
+    fn preview_requires_live_write_permission() {
+        let t = TOOLS.iter().find(|t| t.name == "eclipse_preview_animation").unwrap();
+        assert!(t.write && t.doc_write);
     }
 }
